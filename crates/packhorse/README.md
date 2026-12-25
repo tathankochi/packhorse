@@ -88,11 +88,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `cargo run -p packhorse --example orders` runs a version of this that creates its own tables.
 
-Until there is a release:
+To use it:
 
 ```toml
 [dependencies]
-packhorse = { git = "https://github.com/tathankochi/packhorse" }
+packhorse = { git = "https://github.com/tathankochi/packhorse", tag = "v0.1.0" }
 ```
 
 ## Read on
