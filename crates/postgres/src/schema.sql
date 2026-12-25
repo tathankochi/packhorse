@@ -1,7 +1,9 @@
 -- Messages that wait to be sent. A row is deleted when the broker has the message.
 CREATE TABLE packhorse.outbox (
     seq          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    -- Messages with the same key share a lane, and one relay at a time owns a lane.
+    -- One relay at a time owns a lane. Messages with a key are in lanes 0 to 63, the same key
+    -- always in the same lane. Messages without a key are in lanes 64 to 95, and in lanes 96 to
+    -- 103 after a failure, so that they are not in the way of others while they wait.
     lane         smallint NOT NULL,
     id           uuid NOT NULL,
     destination  text NOT NULL,
@@ -23,7 +25,7 @@ CREATE TABLE packhorse.lane (
     until     timestamptz,
     served_at timestamptz NOT NULL DEFAULT now()
 ) WITH (fillfactor = 50);
-INSERT INTO packhorse.lane (lane) SELECT generate_series(0, 63);
+INSERT INTO packhorse.lane (lane) SELECT generate_series(0, 103);
 
 -- Messages that the broker refused too often. Nothing deletes them.
 CREATE TABLE packhorse.dead (
@@ -60,7 +62,8 @@ BEGIN
         PERFORM pg_advisory_xact_lock(hashtextextended(key, 7017280452245743464));
     END IF;
     INSERT INTO packhorse.outbox (lane, id, destination, key, content_type, body) VALUES (
-        CASE WHEN key IS NULL THEN floor(random() * 64) ELSE hashtextextended(key, 0) & 63 END,
+        CASE WHEN key IS NULL THEN 64 + floor(random() * 32)
+             ELSE hashtextextended(key, 0) & 63 END,
         id, destination, key, content_type, body
     );
     -- Arrives with the commit, and only once per transaction.

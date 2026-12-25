@@ -10,7 +10,12 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 /// The most lanes that one batch takes, so that several relays can share the work.
-const LANES_PER_BATCH: i32 = 16;
+const LANES_PER_BATCH: i32 = 8;
+
+/// How far to look into a lane for a message that is due. When more messages than this wait
+/// behind a failed one with the same key, the other keys in that lane wait as well. Without a
+/// limit, looking for them would slow down everything.
+const LOOK_AHEAD: i32 = 10_000;
 
 /// The outbox and the inbox in a PostgreSQL database.
 ///
@@ -119,16 +124,21 @@ impl Sql {
         );
         // A message is due if it did not fail, or if its pause is over, and if no earlier one
         // with the same key is in a pause.
-        let due = format!(
-            "(o.due_at IS NULL OR o.due_at <= now()) AND NOT EXISTS (
-                SELECT 1 FROM {name}.outbox e
-                WHERE e.key = o.key AND e.seq < o.seq AND e.due_at > now())"
-        );
+        let first = |lane: &str| {
+            format!(
+                "(SELECT * FROM {name}.outbox WHERE lane = {lane} ORDER BY seq LIMIT {LOOK_AHEAD}) o
+                WHERE (o.due_at IS NULL OR o.due_at <= now()) AND NOT EXISTS (
+                    SELECT 1 FROM {name}.outbox e
+                    WHERE e.key = o.key AND e.seq < o.seq AND e.due_at > now())"
+            )
+        };
+        // The subquery with LIMIT looks at the first messages of each lane. With EXISTS in its
+        // place, PostgreSQL reads the whole outbox when it is long.
         let claim = format!(
             "WITH free AS MATERIALIZED (
                 SELECT l.lane FROM {name}.lane l
                 WHERE (l.until IS NULL OR l.until <= now())
-                  AND EXISTS (SELECT 1 FROM {name}.outbox o WHERE o.lane = l.lane AND {due})
+                  AND (SELECT true FROM {in_free_lane} LIMIT 1)
                 ORDER BY l.served_at
                 LIMIT $4
                 FOR UPDATE SKIP LOCKED
@@ -142,14 +152,13 @@ impl Sql {
             FROM (
                 SELECT m.*, row_number() OVER (PARTITION BY m.lane ORDER BY m.seq) AS place
                 FROM mine CROSS JOIN LATERAL (
-                    SELECT * FROM {name}.outbox o
-                    WHERE o.lane = mine.lane AND {due}
-                    ORDER BY o.seq
-                    LIMIT $2
+                    SELECT o.* FROM {in_my_lane} ORDER BY o.seq LIMIT $2
                 ) m
             ) picked
             ORDER BY place, seq
-            LIMIT $2"
+            LIMIT $2",
+            in_free_lane = first("l.lane"),
+            in_my_lane = first("mine.lane"),
         );
         let settle = format!(
             "WITH own AS MATERIALIZED (
@@ -158,7 +167,8 @@ impl Sql {
                 DELETE FROM {name}.outbox WHERE seq = ANY($2)
             ), failed AS (
                 UPDATE {name}.outbox o
-                SET failures = o.failures + 1,
+                SET lane = CASE WHEN o.key IS NULL THEN 96 + (o.lane & 7) ELSE o.lane END,
+                    failures = o.failures + 1,
                     due_at = now() + f.pause * interval '1 millisecond',
                     error = f.error
                 FROM unnest($3::bigint[], $4::bigint[], $5::text[]) AS f (seq, pause, error)
