@@ -6,6 +6,14 @@ version. Until 1.0, a new minor version may change the API and the tables.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-25
+
+The first version on crates.io. The code is that of 0.1.0.
+
+### Added
+
+- Each crate contains the texts of its licences.
+
 ## [0.1.0] - 2026-12-25
 
 The first version.
@@ -25,5 +33,6 @@ The first version.
   back.
 - Storage and broker in memory for the tests of handlers, and checks for other storages.
 
-[Unreleased]: https://github.com/tathankochi/packhorse/compare/v0.1.0...main
+[Unreleased]: https://github.com/tathankochi/packhorse/compare/v0.1.1...main
+[0.1.1]: https://github.com/tathankochi/packhorse/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/tathankochi/packhorse/releases/tag/v0.1.0

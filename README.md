@@ -1,6 +1,8 @@
 # packhorse
 
 [![CI](https://github.com/tathankochi/packhorse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tathankochi/packhorse/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/packhorse)](https://crates.io/crates/packhorse)
+[![Documentation](https://img.shields.io/docsrs/packhorse)](https://docs.rs/packhorse)
 [![Licence: MIT or Apache-2.0](https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-blue)](#licence)
 [![Rust 1.94 or later](https://img.shields.io/badge/rust-1.94%2B-orange)](#versions)
 
@@ -22,7 +24,7 @@ everyone hears about an order that was never stored. packhorse closes this gap o
   that Rust services can work next to .NET ones, and take over from them one at a time.
 
 **Status:** new. The guarantees are tested in the ways described [below](#how-it-is-tested), but
-no one has run it in production yet, and the API can still change. It is not on crates.io yet.
+no one has run it in production yet, and the API can still change.
 
 ## Example
 
@@ -92,7 +94,7 @@ To use it:
 
 ```toml
 [dependencies]
-packhorse = { git = "https://github.com/tathankochi/packhorse", tag = "v0.1.0" }
+packhorse = "0.1"
 serde = { version = "1", features = ["derive"] }
 sqlx = { version = "0.9", features = ["postgres", "runtime-tokio"] }
 tokio = { version = "1", features = ["full"] }
@@ -100,6 +102,7 @@ tokio = { version = "1", features = ["full"] }
 
 ## Read on
 
+- [Documentation of the API](https://docs.rs/packhorse).
 - [What is guaranteed and what is not](https://github.com/tathankochi/packhorse/blob/main/docs/guarantees.md). Read this before you use it.
 - [Running it](https://github.com/tathankochi/packhorse/blob/main/docs/operation.md): settings, what to watch, messages that failed, limits.
 - [Working with MassTransit](https://github.com/tathankochi/packhorse/blob/main/docs/masstransit.md): names, queues, moving a service to Rust.

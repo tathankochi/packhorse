@@ -20,6 +20,6 @@ body:
   - type: input
     attributes:
       label: Versions
-      placeholder: packhorse 0.1.0, Rust 1.94, PostgreSQL 18, RabbitMQ 4.4, Linux
+      placeholder: packhorse 0.1.1, Rust 1.94, PostgreSQL 18, RabbitMQ 4.4, Linux
     validations:
       required: true

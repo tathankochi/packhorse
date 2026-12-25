@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.94"
 license = "MIT OR Apache-2.0"
@@ -14,9 +14,9 @@ categories = ["asynchronous", "database", "network-programming"]
 exclude = ["/tests"]
 
 [workspace.dependencies]
-packhorse-core = { path = "crates/core", version = "0.1.0" }
-packhorse-postgres = { path = "crates/postgres", version = "0.1.0" }
-packhorse-rabbitmq = { path = "crates/rabbitmq", version = "0.1.0", default-features = false }
+packhorse-core = { path = "crates/core", version = "0.1.1" }
+packhorse-postgres = { path = "crates/postgres", version = "0.1.1" }
+packhorse-rabbitmq = { path = "crates/rabbitmq", version = "0.1.1", default-features = false }
 
 fastrand = "2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
