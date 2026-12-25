@@ -144,6 +144,7 @@ impl<S: Storage, B: Broker> Relay<S, B> {
                 }
             };
             let Batch { claim, messages } = batch;
+            debug!(messages = messages.len(), %claim, "claimed a batch");
             let (outcomes, broker_works) = self.deliver(messages, deadline).await;
             troubles = if broker_works { 0 } else { troubles + 1 };
             self.settle(claim, &outcomes, deadline).await;
@@ -235,7 +236,7 @@ impl<S: Storage, B: Broker> Relay<S, B> {
         let mut failures = 0;
         loop {
             match self.storage.settle(claim, outcomes).await {
-                Ok(()) => return debug!(messages = outcomes.len(), "settled a batch"),
+                Ok(()) => return debug!(messages = outcomes.len(), %claim, "settled a batch"),
                 Err(error) => {
                     failures += 1;
                     let pause = pause.delay(failures);

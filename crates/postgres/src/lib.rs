@@ -10,12 +10,7 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 /// The most lanes that one batch takes, so that several relays can share the work.
-const LANES_PER_BATCH: i32 = 8;
-
-/// How far to look into a lane for a message that is due. When more messages than this wait
-/// behind a failed one with the same key, the other keys in that lane wait as well. Without a
-/// limit, looking for them would slow down everything.
-const LOOK_AHEAD: i32 = 10_000;
+const LANES_PER_BATCH: i64 = 8;
 
 /// The outbox and the inbox in a PostgreSQL database.
 ///
@@ -100,7 +95,8 @@ impl PgStorage {
     }
 }
 
-/// The statements, with the name of the schema filled in.
+/// The statements, with the name of the schema filled in. The longer ones are functions in
+/// `schema.sql`.
 #[derive(Debug)]
 struct Sql {
     name: String,
@@ -122,75 +118,14 @@ impl Sql {
                 .replace("packhorse_outbox", &channel)
                 .replace("packhorse.", &format!("{name}."))
         );
-        // A message is due if it did not fail, or if its pause is over, and if no earlier one
-        // with the same key is in a pause.
-        let first = |lane: &str| {
-            format!(
-                "(SELECT * FROM {name}.outbox WHERE lane = {lane} ORDER BY seq LIMIT {LOOK_AHEAD}) o
-                WHERE (o.due_at IS NULL OR o.due_at <= now()) AND NOT EXISTS (
-                    SELECT 1 FROM {name}.outbox e
-                    WHERE e.key = o.key AND e.seq < o.seq AND e.due_at > now())"
-            )
-        };
-        // The subquery with LIMIT looks at the first messages of each lane. With EXISTS in its
-        // place, PostgreSQL reads the whole outbox when it is long.
-        let claim = format!(
-            "WITH free AS MATERIALIZED (
-                SELECT l.lane FROM {name}.lane l
-                WHERE (l.until IS NULL OR l.until <= now())
-                  AND (SELECT true FROM {in_free_lane} LIMIT 1)
-                ORDER BY l.served_at
-                LIMIT $4
-                FOR UPDATE SKIP LOCKED
-            ), mine AS (
-                UPDATE {name}.lane l
-                SET claim = $1, until = now() + $3 * interval '1 millisecond', served_at = now()
-                FROM free WHERE l.lane = free.lane
-                RETURNING l.lane
-            )
-            SELECT seq, id, destination, key, content_type, body, failures
-            FROM (
-                SELECT m.*, row_number() OVER (PARTITION BY m.lane ORDER BY m.seq) AS place
-                FROM mine CROSS JOIN LATERAL (
-                    SELECT o.* FROM {in_my_lane} ORDER BY o.seq LIMIT $2
-                ) m
-            ) picked
-            ORDER BY place, seq
-            LIMIT $2",
-            in_free_lane = first("l.lane"),
-            in_my_lane = first("mine.lane"),
-        );
-        let settle = format!(
-            "WITH own AS MATERIALIZED (
-                SELECT lane FROM {name}.lane WHERE claim = $1 FOR UPDATE
-            ), sent AS (
-                DELETE FROM {name}.outbox WHERE seq = ANY($2)
-            ), failed AS (
-                UPDATE {name}.outbox o
-                SET lane = CASE WHEN o.key IS NULL THEN 96 + (o.lane & 7) ELSE o.lane END,
-                    failures = o.failures + 1,
-                    due_at = now() + f.pause * interval '1 millisecond',
-                    error = f.error
-                FROM unnest($3::bigint[], $4::bigint[], $5::text[]) AS f (seq, pause, error)
-                WHERE o.seq = f.seq AND o.lane IN (SELECT lane FROM own)
-            ), died AS (
-                DELETE FROM {name}.outbox o
-                USING unnest($6::bigint[], $7::text[]) AS d (seq, error)
-                WHERE o.seq = d.seq AND o.lane IN (SELECT lane FROM own)
-                RETURNING o.*, d.error AS last_error
-            ), kept AS (
-                INSERT INTO {name}.dead
-                    (seq, id, destination, key, content_type, body, created_at, failures, error)
-                SELECT seq, id, destination, key, content_type, body, created_at, failures + 1,
-                    last_error
-                FROM died
-            )
-            UPDATE {name}.lane SET claim = NULL, until = NULL WHERE lane IN (SELECT lane FROM own)"
-        );
         Self {
             add: format!("SELECT {name}.send($1, $2, $3, $4, $5)").into(),
-            claim: claim.into(),
-            settle: settle.into(),
+            claim: format!(
+                "SELECT seq, id, destination, key, content_type, body, failures
+                FROM {name}.claim($1, $2, $3, $4)"
+            )
+            .into(),
+            settle: format!("SELECT {name}.settle($1, $2, $3, $4, $5, $6, $7)").into(),
             first_time: format!(
                 "INSERT INTO {name}.inbox (endpoint, id) VALUES ($1, $2) ON CONFLICT DO NOTHING"
             )
@@ -251,8 +186,8 @@ impl Storage for PgStorage {
         let rows = sqlx::query(AssertSqlSafe(self.sql.claim.clone()))
             .bind(claim)
             .bind(i64::from(limit))
-            .bind(millis(lease))
             .bind(LANES_PER_BATCH)
+            .bind(millis(lease))
             .fetch_all(&self.pool)
             .await?;
         if rows.is_empty() {

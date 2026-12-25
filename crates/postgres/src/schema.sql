@@ -70,3 +70,110 @@ BEGIN
     PERFORM pg_notify('packhorse_outbox', '');
 END
 $$;
+
+-- The functions below are for the relay. PostgreSQL keeps the plan of a statement, and most of the
+-- time it makes that plan while the outbox is empty. Reading the whole table is the best plan then,
+-- and a bad one when many messages have piled up. That is why the settings of the functions leave
+-- only the plans that use the indexes.
+
+-- Gives lanes with messages that are due to a relay, for as long as the lease, and returns the
+-- first messages of these lanes.
+CREATE FUNCTION packhorse.claim(
+    new_claim uuid, max_messages bigint, max_lanes bigint, lease_ms bigint
+) RETURNS SETOF packhorse.outbox LANGUAGE plpgsql
+SET enable_seqscan = off SET enable_bitmapscan = off SET enable_sort = off
+SET enable_hashjoin = off SET enable_mergejoin = off
+AS $$
+BEGIN
+    FOR attempt IN 1..5 LOOP
+        -- A message is due if it did not fail, or if its pause is over, and if no earlier one with
+        -- the same key is in a pause. The LIMIT inside keeps the search short when a lane has a
+        -- long row of messages behind one in a pause.
+        WITH free AS MATERIALIZED (
+            SELECT l.lane FROM packhorse.lane l
+            WHERE (l.until IS NULL OR l.until <= now()) AND (
+                SELECT true
+                FROM (SELECT * FROM packhorse.outbox WHERE lane = l.lane ORDER BY seq LIMIT 10000) o
+                WHERE (o.due_at IS NULL OR o.due_at <= now()) AND NOT EXISTS (
+                    SELECT 1 FROM packhorse.outbox e
+                    WHERE e.key = o.key AND e.seq < o.seq AND e.due_at > now())
+                LIMIT 1)
+            ORDER BY l.served_at
+            LIMIT max_lanes
+            FOR UPDATE SKIP LOCKED
+        )
+        UPDATE packhorse.lane l
+        SET claim = new_claim, until = now() + lease_ms * interval '1 millisecond', served_at = now()
+        FROM free WHERE l.lane = free.lane;
+        EXIT WHEN NOT FOUND;
+
+        -- This has to be a statement of its own, because it has to see what was sent until the
+        -- lanes became ours. The statement above sees the outbox as it was when it started, and
+        -- since then another relay may have sent messages and given their lanes back.
+        RETURN QUERY
+            SELECT m.*
+            FROM packhorse.lane l CROSS JOIN LATERAL (
+                SELECT o.*
+                FROM (SELECT * FROM packhorse.outbox WHERE lane = l.lane ORDER BY seq LIMIT 10000) o
+                WHERE (o.due_at IS NULL OR o.due_at <= now()) AND NOT EXISTS (
+                    SELECT 1 FROM packhorse.outbox e
+                    WHERE e.key = o.key AND e.seq < o.seq AND e.due_at > now())
+                ORDER BY o.seq
+                LIMIT max_messages
+            ) m
+            WHERE l.claim = new_claim
+            -- The same share for each lane.
+            ORDER BY row_number() OVER (PARTITION BY m.lane ORDER BY m.seq), m.seq
+            LIMIT max_messages;
+        EXIT WHEN FOUND;
+
+        -- Another relay has sent them all.
+        UPDATE packhorse.lane SET claim = NULL, until = NULL WHERE claim = new_claim;
+    END LOOP;
+END
+$$;
+
+-- Notes what happened to messages and gives the lanes back. A relay whose lease is over can only
+-- say that messages were sent.
+CREATE FUNCTION packhorse.settle(
+    old_claim uuid, sent bigint[],
+    failed bigint[], pauses_ms bigint[], errors text[],
+    died bigint[], reasons text[]
+) RETURNS void LANGUAGE plpgsql
+SET enable_seqscan = off SET enable_bitmapscan = off SET enable_sort = off
+SET enable_hashjoin = off SET enable_mergejoin = off
+AS $$
+BEGIN
+    DELETE FROM packhorse.outbox WHERE seq = ANY(sent);
+
+    PERFORM 1 FROM packhorse.lane WHERE claim = old_claim FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF cardinality(failed) > 0 THEN
+        UPDATE packhorse.outbox o
+        SET lane = CASE WHEN o.key IS NULL THEN 96 + (o.lane & 7) ELSE o.lane END,
+            failures = o.failures + 1,
+            due_at = now() + f.pause_ms * interval '1 millisecond',
+            error = f.error
+        FROM unnest(failed, pauses_ms, errors) AS f (seq, pause_ms, error)
+        WHERE o.seq = f.seq
+          AND o.lane IN (SELECT l.lane FROM packhorse.lane l WHERE l.claim = old_claim);
+    END IF;
+    IF cardinality(died) > 0 THEN
+        WITH gone AS (
+            DELETE FROM packhorse.outbox o
+            USING unnest(died, reasons) AS d (seq, reason)
+            WHERE o.seq = d.seq
+              AND o.lane IN (SELECT l.lane FROM packhorse.lane l WHERE l.claim = old_claim)
+            RETURNING o.*, d.reason
+        )
+        INSERT INTO packhorse.dead
+            (seq, id, destination, key, content_type, body, created_at, failures, error)
+        SELECT g.seq, g.id, g.destination, g.key, g.content_type, g.body, g.created_at,
+            g.failures + 1, g.reason
+        FROM gone g;
+    END IF;
+    UPDATE packhorse.lane SET claim = NULL, until = NULL WHERE claim = old_claim;
+END
+$$;

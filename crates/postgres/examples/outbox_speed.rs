@@ -32,6 +32,20 @@ async fn fresh(pool: &PgPool) -> Result<PgStorage> {
     sqlx::raw_sql(AssertSqlSafe(drop)).execute(pool).await?;
     let storage = PgStorage::with_schema(pool.clone(), SCHEMA)?;
     storage.install().await?;
+    // PostgreSQL makes its plans now, when there is nothing in the tables, as it does in practice.
+    let mut tasks = JoinSet::new();
+    for _ in 0..16 {
+        let storage = storage.clone();
+        tasks.spawn(async move {
+            for _ in 0..10 {
+                storage.claim(256, Duration::from_secs(30)).await?;
+            }
+            Result::<_>::Ok(())
+        });
+    }
+    while let Some(result) = tasks.join_next().await {
+        result??;
+    }
     Ok(storage)
 }
 
@@ -122,18 +136,15 @@ async fn main() -> Result {
         );
     }
 
-    let many = std::env::args()
-        .nth(1)
-        .map_or(Ok(1_000_000), |n| n.parse())?;
-    for (name, key, messages) in [
-        ("no backlog to speak of, no keys", "NULL::text", 20_000),
-        ("large backlog, no keys", "NULL::text", many),
-        ("large backlog, 100,000 keys", "'k' || n % 100000", many),
-        ("large backlog, all with one key", "'k'", many),
+    let many = std::env::args().nth(1).map_or(Ok(300_000), |n| n.parse())?;
+    for (name, key) in [
+        ("large backlog, no keys", "NULL::text"),
+        ("large backlog, 100,000 keys", "'k' || n % 100000"),
+        ("large backlog, all with one key", "'k'"),
     ] {
-        let storage = fresh(&pool).await?;
-        fill(&pool, messages, key).await?;
         for relays in [1, 4] {
+            let storage = fresh(&pool).await?;
+            fill(&pool, many, key).await?;
             let (rate, slowest) = drain(&storage, relays, 4).await?;
             println!("{name}, {relays} relays: {rate:>6} per second, slowest claim {slowest:.1?}");
         }

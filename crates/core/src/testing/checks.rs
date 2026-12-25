@@ -1,4 +1,11 @@
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use tokio::{
     task::JoinSet,
@@ -34,6 +41,7 @@ pub async fn check_storage<S: Storage, F: Future<Output = S>>(fresh: impl Fn() -
     forgets_old_messages(fresh().await).await;
     wakes_up_for_a_new_message(fresh().await).await;
     works_with_many_at_once(fresh().await).await;
+    lets_relays_compete(fresh().await).await;
 }
 
 fn parcel(key: Option<&str>, body: impl Into<String>) -> Parcel {
@@ -477,4 +485,47 @@ async fn works_with_many_at_once<S: Storage>(storage: S) {
             );
         }
     }
+}
+
+/// Many relays want the messages of a single key. One that looks for work while another one
+/// finishes its batch must not get what that one has just sent.
+async fn lets_relays_compete<S: Storage>(storage: S) {
+    const MESSAGES: usize = 5000;
+    let mut relays = JoinSet::new();
+    let added = Arc::new(AtomicBool::new(false));
+    for _ in 0..6 {
+        let (storage, added) = (storage.clone(), added.clone());
+        relays.spawn(async move {
+            let mut taken = Vec::new();
+            let mut idle = 0;
+            while idle < 20 {
+                let Some(batch) = storage.claim(100, LONG).await.unwrap() else {
+                    idle += u32::from(added.load(Ordering::Relaxed));
+                    sleep(Duration::from_millis(5)).await;
+                    continue;
+                };
+                idle = 0;
+                storage
+                    .settle(batch.claim, &all(&batch, Outcome::Sent))
+                    .await
+                    .unwrap();
+                taken.extend(batch.messages.iter().map(|message| message.seq));
+            }
+            taken
+        });
+    }
+    // The relays had nothing to do for a while. A database may have made its plans for that.
+    sleep(Duration::from_millis(200)).await;
+    let parcels: Vec<_> = (0..MESSAGES)
+        .map(|n| parcel(Some("k"), n.to_string()))
+        .collect();
+    add(&storage, &parcels).await;
+    added.store(true, Ordering::Relaxed);
+
+    let mut taken: Vec<_> = relays.join_all().await.into_iter().flatten().collect();
+    let all = taken.len();
+    taken.sort_unstable();
+    taken.dedup();
+    assert_eq!(taken.len(), MESSAGES, "messages are missing");
+    assert_eq!(all, MESSAGES, "relays got messages that were sent before");
 }
