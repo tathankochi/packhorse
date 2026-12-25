@@ -18,6 +18,7 @@ env:
 
 jobs:
   lint:
+    name: Lints and documentation
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -33,13 +34,16 @@ jobs:
         run: diff README.md crates/packhorse/README.md
 
   test:
+    name: Rust ${{ matrix.rust }}, PostgreSQL ${{ matrix.postgres }}, RabbitMQ ${{ matrix.rabbitmq }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { rust: stable, postgres: 18, rabbitmq: 4 }
-          # The oldest versions that are supported. The version of Rust is also in Cargo.toml.
+          # The versions are also in the readme, and the oldest one of Rust in Cargo.toml.
+          - { rust: stable, postgres: 18, rabbitmq: "4" }
+          - { rust: stable, postgres: 17, rabbitmq: "4.2" }
+          - { rust: stable, postgres: 16, rabbitmq: "4.1" }
           - { rust: 1.94.0, postgres: 15, rabbitmq: "4.0" }
     services:
       postgres:
@@ -78,7 +82,9 @@ jobs:
 
   # Windows and macOS have no service containers, but the core does not need any.
   other-systems:
+    name: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}

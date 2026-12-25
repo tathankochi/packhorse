@@ -1,0 +1,25 @@
+name: Something does not work
+description: A message was lost, came twice or out of order, or anything else that should not happen
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what did you expect?
+      description: If it is about lost, repeated or mixed up messages, please say what else happened at that time, such as a restart or a lost connection.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How can it be repeated?
+      description: The smallest program that shows it is best. Leave this empty if you don't know.
+  - type: textarea
+    attributes:
+      label: Log
+      description: With `RUST_LOG=packhorse=debug,packhorse_core=debug,packhorse_postgres=debug,packhorse_rabbitmq=debug`. Please remove what is secret.
+      render: text
+  - type: input
+    attributes:
+      label: Versions
+      placeholder: packhorse 0.1.0, Rust 1.94, PostgreSQL 18, RabbitMQ 4.4, Linux
+    validations:
+      required: true
