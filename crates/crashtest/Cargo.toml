@@ -1,0 +1,20 @@
+[package]
+name = "packhorse-crashtest"
+description = "Kills programs that use packhorse and checks that no message is lost or handled twice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fastrand.workspace = true
+packhorse = { path = "../packhorse" }
+serde.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "process"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+
+[lints]
+workspace = true

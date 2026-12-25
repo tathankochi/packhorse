@@ -1,0 +1,27 @@
+[package]
+name = "packhorse"
+description = "Reliable messages between services: transactional outbox, inbox, retries and dead letters, compatible with MassTransit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["postgres", "rabbitmq", "tls"]
+## Outbox and inbox in PostgreSQL.
+postgres = ["dep:packhorse-postgres"]
+## Messages over RabbitMQ.
+rabbitmq = ["dep:packhorse-rabbitmq"]
+## Encrypted connections to RabbitMQ.
+tls = ["packhorse-rabbitmq?/tls"]
+## In-memory storage and broker for the tests of your handlers.
+testing = ["packhorse-core/testing"]
+
+[dependencies]
+packhorse-core.workspace = true
+packhorse-postgres = { workspace = true, optional = true }
+packhorse-rabbitmq = { workspace = true, optional = true, default-features = false }
+
+[lints]
+workspace = true
