@@ -23,5 +23,15 @@ packhorse-core.workspace = true
 packhorse-postgres = { workspace = true, optional = true }
 packhorse-rabbitmq = { workspace = true, optional = true, default-features = false }
 
+[dev-dependencies]
+fastrand.workspace = true
+packhorse = { path = ".", features = ["testing"] }
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "process", "io-util", "signal"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+uuid.workspace = true
+
 [lints]
 workspace = true

@@ -1,2 +1,4 @@
 /target
 /.dev
+/interop/*/bin
+/interop/*/obj

@@ -1531,6 +1531,7 @@ dependencies = [
 name = "packhorse"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "packhorse",
  "packhorse-core",
  "packhorse-postgres",
