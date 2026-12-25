@@ -66,3 +66,24 @@ The test with the real MassTransit needs the .NET SDK. See the top of
 
 Implement `Storage` or `Broker` from `packhorse-core`. For a storage, `testing::check_storage` checks
 all promises that the rest of the library builds on. Please open an issue before you start.
+
+## Making a release
+
+For maintainers. All crates get the same version, also those without a change.
+
+1. On a branch `release-X.Y.Z`: set the version in `Cargo.toml`, once for the crates and three times
+   for the dependencies between them, run `cargo check` to update `Cargo.lock`, and give the changes
+   in `CHANGELOG.md` a version and a date. After a new minor version, the readme has it too.
+2. Push the branch, start the workflow "CI" for it, and wait until it is green.
+3. From a clean checkout of that commit:
+
+   ```sh
+   cargo publish --workspace --dry-run
+   cargo publish --workspace
+   ```
+
+   This publishes the crates one after the other: `packhorse-core`, `packhorse-postgres` and
+   `packhorse-rabbitmq`, then `packhorse`. A version can't be published twice. When it stops
+   halfway, publish the missing ones in this order with `cargo publish -p NAME`.
+4. Bring the branch into `main` without a new commit, so that the published commit is the tagged one,
+   tag it as `vX.Y.Z`, and make a release on GitHub with the text from the changelog.

@@ -10,6 +10,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/tathankochi/packhorse"
 keywords = ["outbox", "messaging", "rabbitmq", "postgresql", "masstransit"]
 categories = ["asynchronous", "database", "network-programming"]
+# The tests need servers and other parts of this repository.
+exclude = ["/tests"]
 
 [workspace.dependencies]
 packhorse-core = { path = "crates/core", version = "0.1.0" }

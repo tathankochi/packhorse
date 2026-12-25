@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,6 +33,14 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: The readme of the crate is the readme of the repository
         run: diff README.md crates/packhorse/README.md
+      - name: Each published crate has the licences
+        run: |
+          for crate in core postgres rabbitmq packhorse; do
+            diff LICENSE-MIT "crates/$crate/LICENSE-MIT"
+            diff LICENSE-APACHE "crates/$crate/LICENSE-APACHE"
+          done
+      - name: The packages are complete
+        run: cargo package --workspace --exclude packhorse-crashtest
 
   test:
     name: Rust ${{ matrix.rust }}, PostgreSQL ${{ matrix.postgres }}, RabbitMQ ${{ matrix.rabbitmq }}
