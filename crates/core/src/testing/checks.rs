@@ -20,6 +20,8 @@ use crate::{
 
 const LONG: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_millis(300);
+/// Longer than it takes to look for other messages, on a slow computer too.
+const PAUSE: Duration = Duration::from_secs(2);
 
 /// Checks that a [`Storage`] keeps its promises.
 ///
@@ -209,7 +211,7 @@ async fn keeps_the_order_of_a_key<S: Storage>(storage: S) {
         .find(|message| message.parcel.body == b"x1")
         .unwrap();
     storage
-        .settle(batch.claim, &[(first.seq, failed(SHORT))])
+        .settle(batch.claim, &[(first.seq, failed(PAUSE))])
         .await
         .unwrap();
     let mut seen = Vec::new();
@@ -227,7 +229,7 @@ async fn keeps_the_order_of_a_key<S: Storage>(storage: S) {
         "a message overtook an earlier one with the same key"
     );
 
-    sleep(SHORT + Duration::from_millis(100)).await;
+    sleep(PAUSE).await;
     let batch = storage
         .claim(99, LONG)
         .await

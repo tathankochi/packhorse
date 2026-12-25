@@ -1,7 +1,10 @@
 //! Needs a PostgreSQL server. Set `PACKHORSE_POSTGRES` to its address, for example
 //! `postgres://postgres:postgres@localhost/postgres`. Each test uses a schema of its own.
 
-use std::{sync::atomic::AtomicU32, sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
 
 use packhorse_core::{Destination, Outcome, Parcel, Storage, testing::check_storage};
 use packhorse_postgres::PgStorage;
@@ -110,6 +113,35 @@ async fn a_dead_message_can_be_looked_at() {
             "no \u{fffd} such queue".into()
         )
     );
+}
+
+/// Some versions of PostgreSQL once took 300 ms for each of these, see `schema.sql`.
+#[tokio::test]
+async fn takes_little_time_for_a_few_messages() {
+    let pool = pool().await;
+    let storage = fresh(&pool).await;
+    let mut times = Vec::new();
+    for number in 0..21 {
+        let parcel = Parcel {
+            id: Uuid::now_v7(),
+            destination: Destination::Queue("q".into()),
+            key: Some(format!("k{number}")),
+            content_type: "text/plain".into(),
+            body: Vec::new(),
+        };
+        let mut tx = storage.begin().await.unwrap();
+        storage.add(&mut tx, &parcel).await.unwrap();
+        PgStorage::commit(tx).await.unwrap();
+        let start = Instant::now();
+        let batch = storage.claim(256, Duration::from_secs(9)).await.unwrap();
+        let batch = batch.unwrap();
+        let sent = [(batch.messages[0].seq, Outcome::Sent)];
+        storage.settle(batch.claim, &sent).await.unwrap();
+        times.push(start.elapsed());
+    }
+    times.sort();
+    // Usually about 1 ms, with room for a slow computer that runs other tests as well.
+    assert!(times[10] < Duration::from_millis(100), "{times:?}");
 }
 
 #[tokio::test]

@@ -79,6 +79,11 @@ $$;
 -- time it makes that plan while the outbox is empty. Reading the whole table is the best plan then,
 -- and a bad one when many messages have piled up. That is why the settings of the functions leave
 -- only the plans that use the indexes.
+--
+-- Before version 18, PostgreSQL adds a huge cost to a plan with something that is switched off, and
+-- some of it cannot be avoided, like the sorting in the first function. It then takes the statement
+-- for an expensive one and compiles it to machine code, each time, which takes 300 ms instead of
+-- less than one. So this is switched off, too.
 
 -- Gives lanes with messages that are due to a relay, for as long as the lease, and returns the
 -- first messages of these lanes.
@@ -86,7 +91,7 @@ CREATE FUNCTION packhorse.claim(
     new_claim uuid, max_messages bigint, max_lanes bigint, lease_ms bigint
 ) RETURNS SETOF packhorse.outbox LANGUAGE plpgsql
 SET enable_seqscan = off SET enable_bitmapscan = off SET enable_sort = off
-SET enable_hashjoin = off SET enable_mergejoin = off
+SET enable_hashjoin = off SET enable_mergejoin = off SET jit = off
 AS $$
 BEGIN
     FOR attempt IN 1..5 LOOP
@@ -145,7 +150,7 @@ CREATE FUNCTION packhorse.settle(
     died bigint[], reasons text[]
 ) RETURNS void LANGUAGE plpgsql
 SET enable_seqscan = off SET enable_bitmapscan = off SET enable_sort = off
-SET enable_hashjoin = off SET enable_mergejoin = off
+SET enable_hashjoin = off SET enable_mergejoin = off SET jit = off
 AS $$
 BEGIN
     DELETE FROM packhorse.outbox WHERE seq = ANY(sent);
