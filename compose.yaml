@@ -1,0 +1,19 @@
+# PostgreSQL and RabbitMQ for the examples and tests. Nothing is kept after `docker compose down`.
+services:
+  postgres:
+    image: postgres:18-alpine
+    ports: ["127.0.0.1:5432:5432"]
+    environment:
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: pg_isready --username postgres --host 127.0.0.1
+      interval: 1s
+      retries: 60
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    # The second one is for the web page, http://localhost:15672, guest and guest.
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
+    healthcheck:
+      test: rabbitmq-diagnostics --quiet check_port_connectivity
+      interval: 2s
+      retries: 60
