@@ -1,0 +1,31 @@
+[package]
+name = "packhorse-core"
+description = "Core of packhorse: message envelopes, the outbox relay and the consuming endpoint, without a database or a broker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+## In-memory storage and broker for tests.
+testing = []
+
+[dependencies]
+fastrand.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+packhorse-core = { path = ".", features = ["testing"] }
+tokio = { version = "1", features = ["test-util"] }
+
+[lints]
+workspace = true
