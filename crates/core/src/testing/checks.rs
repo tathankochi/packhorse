@@ -33,6 +33,8 @@ pub async fn check_storage<S: Storage, F: Future<Output = S>>(fresh: impl Fn() -
     keeps_every_detail(fresh().await).await;
     gives_a_message_to_one_relay(fresh().await).await;
     keeps_the_order_of_a_key(fresh().await).await;
+    keeps_the_order_of_commits(fresh().await).await;
+    holds_up_only_the_key_that_failed(fresh().await).await;
     puts_a_dead_message_aside(fresh().await).await;
     ignores_a_late_relay(fresh().await).await;
     respects_the_limit(fresh().await).await;
@@ -239,6 +241,70 @@ async fn keeps_the_order_of_a_key<S: Storage>(storage: S) {
             .map(|m| m.failures)
             .collect::<Vec<_>>(),
         [1, 0, 0]
+    );
+}
+
+/// With so many keys, some that fail are next to some that don't, however a storage divides them.
+async fn holds_up_only_the_key_that_failed<S: Storage>(storage: S) {
+    let parcels: Vec<_> = (0..200)
+        .flat_map(|key| ["1", "2"].map(|body| parcel(Some(&key.to_string()), body)))
+        .collect();
+    add(&storage, &parcels).await;
+    let fails = |parcel: &Parcel| parcel.key.as_ref().unwrap().parse::<u32>().unwrap() % 2 == 0;
+
+    let mut batches = Vec::new();
+    while let Some(batch) = storage.claim(1000, LONG).await.unwrap() {
+        batches.push(batch);
+    }
+    for batch in batches {
+        let outcomes: Vec<_> = batch
+            .messages
+            .iter()
+            .filter(|message| message.parcel.body == b"1" && fails(&message.parcel))
+            .map(|message| (message.seq, failed(LONG)))
+            .collect();
+        storage.settle(batch.claim, &outcomes).await.unwrap();
+    }
+
+    let mut sent = 0;
+    while let Some(batch) = storage.claim(1000, LONG).await.unwrap() {
+        assert!(
+            !batch.messages.iter().any(|message| fails(&message.parcel)),
+            "a message overtook an earlier one with the same key"
+        );
+        sent += batch.messages.len();
+        storage
+            .settle(batch.claim, &all(&batch, Outcome::Sent))
+            .await
+            .unwrap();
+    }
+    assert_eq!(sent, 200, "a failed message held up another key");
+}
+
+/// A transaction that started earlier may be committed later. A storage can let the second one
+/// wait, or use the order of the commits, but it cannot use the order in which messages were
+/// added.
+async fn keeps_the_order_of_commits<S: Storage>(storage: S) {
+    let mut first = storage.begin().await.unwrap();
+    storage
+        .add(&mut first, &parcel(Some("k"), "first"))
+        .await
+        .unwrap();
+    let other = storage.clone();
+    let second = tokio::spawn(async move { add(&other, &[parcel(Some("k"), "second")]).await });
+    sleep(SHORT).await;
+    let expected = if second.is_finished() {
+        ["second", "first"]
+    } else {
+        ["first", "second"]
+    };
+    S::commit(first).await.unwrap();
+    second.await.unwrap();
+    let batch = storage.claim(9, LONG).await.unwrap().unwrap();
+    assert_eq!(
+        bodies(&batch),
+        expected,
+        "messages are not in the order of the commits"
     );
 }
 

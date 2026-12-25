@@ -12,6 +12,9 @@ use uuid::Uuid;
 /// The most lanes that one batch takes, so that several relays can share the work.
 const LANES_PER_BATCH: i64 = 8;
 
+/// The version of the tables and functions in `schema.sql`.
+const VERSION: i32 = 1;
+
 /// The outbox and the inbox in a PostgreSQL database.
 ///
 /// The tables are in a schema of their own, `packhorse`. Create them with
@@ -72,6 +75,8 @@ impl PgStorage {
 
     /// Creates the schema and the tables if they are missing. Several processes can do this at
     /// the same time.
+    ///
+    /// Fails if they were made by a version of this library that does not fit.
     pub async fn install(&self) -> Result<(), sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(7017280452245743464)")
@@ -81,7 +86,23 @@ impl PgStorage {
             .bind(format!("{}.outbox", self.sql.name))
             .fetch_one(&mut *tx)
             .await?;
-        if !installed {
+        if installed {
+            let name = &self.sql.name;
+            let version = format!("SELECT max(version) FROM {name}.version");
+            let version: Option<i32> = sqlx::query_scalar(AssertSqlSafe(version))
+                .fetch_one(&mut *tx)
+                .await?;
+            if version != Some(VERSION) {
+                let version = version.map_or("no".into(), |version| version.to_string());
+                return Err(sqlx::Error::Configuration(
+                    format!(
+                        "the tables in the schema {name} have version {version}, but this \
+                         version of packhorse needs {VERSION}"
+                    )
+                    .into(),
+                ));
+            }
+        } else {
             sqlx::raw_sql(AssertSqlSafe(self.sql.schema.clone()))
                 .execute(&mut *tx)
                 .await?;

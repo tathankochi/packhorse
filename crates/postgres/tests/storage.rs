@@ -53,6 +53,15 @@ async fn can_be_installed_by_many_at_once() {
     }
     tasks.join_all().await;
     storage.install().await.unwrap();
+
+    // Made by a later version of this library.
+    let sql = format!("UPDATE {schema}.version SET version = 1000");
+    sqlx::query(AssertSqlSafe(sql))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let error = storage.install().await.unwrap_err();
+    assert!(error.to_string().contains("have version 1000"), "{error}");
 }
 
 #[tokio::test]

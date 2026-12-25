@@ -1,3 +1,7 @@
+-- Which version of this file made the schema.
+CREATE TABLE packhorse.version (version integer NOT NULL);
+INSERT INTO packhorse.version VALUES (1);
+
 -- Messages that wait to be sent. A row is deleted when the broker has the message.
 CREATE TABLE packhorse.outbox (
     seq          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
