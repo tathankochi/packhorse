@@ -8,14 +8,16 @@
 //! cargo run --release -p packhorse-crashtest -- 30
 //! ```
 //!
-//! The number is for how many seconds to do harm.
+//! The number is for how many seconds to do harm. Only one of these can run at a time.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
+    fs::File,
+    io::Write,
     process::Stdio,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -95,6 +97,9 @@ impl Handler<OrderBilled, PgStorage> for Audit {
     }
 }
 
+/// How many accounts each writer has. The orders of an account have to stay in order.
+const ACCOUNTS: usize = 5;
+
 /// The settings that all programs of one run share.
 #[derive(Clone)]
 struct Run {
@@ -149,11 +154,18 @@ async fn program(role: &str, run: Run) -> Result {
 }
 
 /// What the programs tell in their logs.
-#[derive(Default)]
 struct Seen {
     copies: AtomicU64,
-    lost_connections: AtomicU64,
     strange: AtomicU64,
+    /// Everything, to find out what went wrong.
+    log: Mutex<File>,
+}
+
+impl Seen {
+    fn write(&self, line: std::fmt::Arguments<'_>) {
+        // The test itself does not depend on this file.
+        let _ = writeln!(self.log.lock().unwrap(), "{line}");
+    }
 }
 
 fn start(role: &str, run: &Run, seen: &Arc<Seen>) -> Result<Child> {
@@ -170,19 +182,16 @@ fn start(role: &str, run: &Run, seen: &Arc<Seen>) -> Result<Child> {
         .kill_on_drop(true)
         .spawn()?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("no output")?).lines();
-    let (seen, verbose) = (seen.clone(), env::var_os("CRASHTEST_VERBOSE").is_some());
-    let role = role.to_owned();
+    let seen = seen.clone();
+    let name = format!("{role} {}", child.id().unwrap_or(0));
     tokio::spawn(async move {
         while let Ok(Some(line)) = lines.next_line().await {
+            seen.write(format_args!("{name}: {line}"));
             if line.contains("dropped a copy") {
                 seen.copies.fetch_add(1, Ordering::Relaxed);
-            } else if line.contains("lost the connection") {
-                seen.lost_connections.fetch_add(1, Ordering::Relaxed);
             } else if line.contains("put aside") || line.contains("panic") {
                 seen.strange.fetch_add(1, Ordering::Relaxed);
-                println!("{role}: {line}");
-            } else if verbose {
-                println!("{role}: {line}");
+                println!("{name}: {line}");
             }
         }
     });
@@ -217,14 +226,15 @@ async fn cuttable(rabbitmq: &str) -> Result<(String, watch::Sender<u32>)> {
     Ok((address, sender))
 }
 
-/// Stores orders, some of which are undone, until told to stop. Returns how many were kept.
-async fn place_orders(run: Run, writer: usize, until: Instant) -> Result<i64> {
+/// Stores orders, some of which are undone, until told to stop.
+async fn place_orders(run: Run, writer: usize, until: Instant) -> Result {
     let pool = run.pool(2).await?;
     let outbox = Outbox::new(run.storage(pool.clone())?);
-    let account = format!("account{writer}");
-    let mut number = 0;
+    let mut numbers = [0; ACCOUNTS];
     while Instant::now() < until {
-        number += 1;
+        let account = fastrand::usize(0..ACCOUNTS);
+        numbers[account] += 1;
+        let (account, number) = (format!("account{writer}-{account}"), numbers[account]);
         let result: Result = async {
             let mut tx = pool.begin().await?;
             sqlx::query("INSERT INTO placed (account, number) VALUES ($1, $2)")
@@ -249,7 +259,26 @@ async fn place_orders(run: Run, writer: usize, until: Instant) -> Result<i64> {
         }
         sleep(Duration::from_millis(fastrand::u64(0..6))).await;
     }
-    Ok(number)
+    Ok(())
+}
+
+/// Deletes what this run made in RabbitMQ. Otherwise the events of the next one go there, too.
+async fn clean_up(rabbitmq: &str, name: &str) -> Result {
+    let connection = lapin::Connection::connect(rabbitmq, Default::default()).await?;
+    let channel = connection.create_channel().await?;
+    for endpoint in ["billing", "audit"] {
+        for suffix in ["", "_error"] {
+            let queue = format!("{name}-{endpoint}{suffix}");
+            channel
+                .queue_delete(queue.into(), Default::default())
+                .await?;
+        }
+        let exchange = format!("{name}-{endpoint}");
+        channel
+            .exchange_delete(exchange.into(), Default::default())
+            .await?;
+    }
+    Ok(())
 }
 
 async fn numbers(pool: &PgPool, table: &str) -> Result<BTreeMap<String, Vec<i64>>> {
@@ -283,7 +312,12 @@ async fn supervise(seconds: u64) -> Result {
         .await?;
     }
 
-    let seen = Arc::new(Seen::default());
+    let log = env::temp_dir().join(format!("{schema}.log"));
+    let seen = Arc::new(Seen {
+        copies: AtomicU64::new(0),
+        strange: AtomicU64::new(0),
+        log: Mutex::new(File::create(&log)?),
+    });
     let roles = ["relay", "relay", "billing", "billing", "audit", "audit"];
     let mut programs: Vec<Child> = roles
         .iter()
@@ -330,8 +364,21 @@ async fn supervise(seconds: u64) -> Result {
         |numbers: &BTreeMap<String, Vec<i64>>| numbers.values().map(Vec::len).sum::<usize>();
     let total = count(&placed);
     let calm = Instant::now();
-    while count(&numbers(&pool, "audit").await?) < total {
-        if calm.elapsed() > Duration::from_secs(60) {
+    let mut last = (0, Instant::now());
+    loop {
+        let billed = count(&numbers(&pool, "bill").await?);
+        let audited = count(&numbers(&pool, "audit").await?);
+        let copies = seen.copies.load(Ordering::Relaxed);
+        seen.write(format_args!(
+            "{:.1} s after the last harm: {billed} billed and {audited} audited of {total}, \
+             {copies} copies",
+            calm.elapsed().as_secs_f32()
+        ));
+        // How long it takes depends on the computer, but it has to go on.
+        if billed + audited > last.0 {
+            last = (billed + audited, Instant::now());
+        }
+        if audited >= total || last.1.elapsed() > Duration::from_secs(30) {
             break;
         }
         sleep(Duration::from_millis(200)).await;
@@ -368,17 +415,22 @@ async fn supervise(seconds: u64) -> Result {
     if seen.strange.load(Ordering::Relaxed) > 0 {
         problems.push("a message was put aside".into());
     }
-    drop(programs);
+    for mut program in programs {
+        program.kill().await?;
+    }
     if problems.is_empty() {
+        clean_up(&env::var("PACKHORSE_RABBITMQ")?, schema).await?;
         sqlx::raw_sql(AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
             .execute(&pool)
             .await?;
+        std::fs::remove_file(log)?;
         println!("every order was billed and audited exactly once, and billed in order");
         Ok(())
     } else {
         Err(format!(
-            "{} (the tables are still in the schema {schema})",
-            problems.join("; ")
+            "{} (the tables are still in the schema {schema}, the logs in {})",
+            problems.join("; "),
+            log.display()
         )
         .into())
     }

@@ -1531,9 +1531,16 @@ dependencies = [
 name = "packhorse"
 version = "0.1.0"
 dependencies = [
+ "packhorse",
  "packhorse-core",
  "packhorse-postgres",
  "packhorse-rabbitmq",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1558,6 +1565,7 @@ name = "packhorse-crashtest"
 version = "0.1.0"
 dependencies = [
  "fastrand",
+ "lapin",
  "packhorse",
  "serde",
  "sqlx",

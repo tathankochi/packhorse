@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 fastrand.workspace = true
+lapin.workspace = true
 packhorse = { path = "../packhorse" }
 serde.workspace = true
 sqlx.workspace = true
