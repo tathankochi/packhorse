@@ -93,6 +93,9 @@ To use it:
 ```toml
 [dependencies]
 packhorse = { git = "https://github.com/tathankochi/packhorse", tag = "v0.1.0" }
+serde = { version = "1", features = ["derive"] }
+sqlx = { version = "0.9", features = ["postgres", "runtime-tokio"] }
+tokio = { version = "1", features = ["full"] }
 ```
 
 ## Read on
