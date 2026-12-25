@@ -9,7 +9,7 @@ use tokio::{sync::Mutex, time::timeout};
 
 use crate::{Problem, short};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A connection that is made again when it is lost, with a channel to send on.
 #[derive(Debug)]

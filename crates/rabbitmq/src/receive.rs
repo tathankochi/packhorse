@@ -1,17 +1,19 @@
-use std::sync::Arc;
+use std::{mem::ManuallyDrop, sync::Arc};
 
 use futures_util::StreamExt;
 use lapin::{
-    Consumer,
+    Channel, Consumer,
     options::*,
+    protocol::constants::REPLY_SUCCESS,
     types::{AMQPValue, FieldTable},
 };
 use packhorse_core::{Aside, BoxError, Delivery, QueueSpec, Subscription};
+use tokio::{runtime::Handle, time::timeout};
 use tracing::{debug, warn};
 
 use crate::{
     KEY_HEADER, Problem, Shared,
-    link::{Link, declare_fanout},
+    link::{Link, TIMEOUT, declare_fanout},
     send::{Arrived, publish},
     short,
 };
@@ -29,30 +31,8 @@ pub(crate) async fn subscribe(
         }
         .suffix()
     );
-    declare_queue(link, &error_queue, quorum(), false).await?;
-    let mut settings = quorum();
-    let mut set = |name: &str, value| {
-        settings.insert(name.into(), value);
-    };
-    // Without a place to go, a message that is over the limit would be thrown away.
-    set(
-        "x-delivery-limit",
-        AMQPValue::LongLongInt(shared.delivery_limit.into()),
-    );
-    set("x-dead-letter-exchange", AMQPValue::LongString("".into()));
-    set(
-        "x-dead-letter-routing-key",
-        AMQPValue::LongString(error_queue.into()),
-    );
-    set(
-        "x-dead-letter-strategy",
-        AMQPValue::LongString("at-least-once".into()),
-    );
-    set("x-overflow", AMQPValue::LongString("reject-publish".into()));
-    if queue.single_active {
-        set("x-single-active-consumer", AMQPValue::Boolean(true));
-    }
-    declare_queue(link, &queue.name, settings, queue.single_active).await?;
+    let setup = declare_main(shared, queue, &error_queue).await?;
+    declare_aside(link, &error_queue, setup).await?;
 
     let channel = link.own_channel().await?;
     declare_fanout(&channel, &queue.name).await?;
@@ -87,8 +67,74 @@ pub(crate) async fn subscribe(
     Ok(RabbitSubscription {
         shared: shared.clone(),
         queue: queue.name.clone(),
-        consumer,
+        setup,
+        open: Some((channel, consumer)),
     })
+}
+
+/// How the queue of an endpoint was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Setup {
+    /// By this library: several servers have the messages, and deliveries are counted.
+    Own,
+    /// By MassTransit when nothing is configured.
+    Plain,
+    /// By MassTransit with `SetQuorumQueue`.
+    Quorum,
+    /// By someone else.
+    Other,
+}
+
+/// Makes sure that the queue of an endpoint is there. One that exists is used as it is.
+async fn declare_main(
+    shared: &Shared,
+    queue: &QueueSpec,
+    error_queue: &str,
+) -> Result<Setup, BoxError> {
+    let link = &shared.receiving;
+    let name = &queue.name;
+    if queue.single_active {
+        return match try_declare(link, name, own(shared, queue, error_queue)).await? {
+            Ok(()) => Ok(Setup::Own),
+            Err(error) => Err(format!(
+                "the queue {name} exists with other settings, but an endpoint that works in \
+                 order needs a queue with its own settings, delete the queue or use another \
+                 name: {error}"
+            )
+            .into()),
+        };
+    }
+    let mut setups = [Setup::Own, Setup::Plain, Setup::Quorum];
+    if shared.settings.masstransit_queues {
+        setups.swap(0, 1);
+    }
+    for setup in setups {
+        let settings = match setup {
+            Setup::Own => own(shared, queue, error_queue),
+            Setup::Plain | Setup::Other => FieldTable::default(),
+            Setup::Quorum => quorum(),
+        };
+        match try_declare(link, name, settings).await? {
+            Ok(()) => return Ok(setup),
+            Err(error) => debug!(queue = name, ?setup, %error, "the queue has other settings"),
+        }
+    }
+    check_exists(link, name).await?;
+    Ok(Setup::Other)
+}
+
+/// Makes sure that a queue for messages that are put aside is there. If it is new, it is made in
+/// the same way as the queue of the endpoint, because MassTransit does that, too, and refuses to
+/// work with a queue that was made in another way.
+async fn declare_aside(link: &Link, name: &str, setup: Setup) -> Result<(), BoxError> {
+    let settings = match setup {
+        Setup::Plain => FieldTable::default(),
+        Setup::Own | Setup::Quorum | Setup::Other => quorum(),
+    };
+    if try_declare(link, name, settings).await?.is_err() {
+        check_exists(link, name).await?;
+    }
+    Ok(())
 }
 
 /// The settings of a queue that keeps its messages when a server is lost.
@@ -101,44 +147,67 @@ fn quorum() -> FieldTable {
     settings
 }
 
-/// Creates a queue. If there is one with other settings, for example made by MassTransit, it is
-/// used as it is, unless the settings are `required`.
-async fn declare_queue(
+fn own(shared: &Shared, queue: &QueueSpec, error_queue: &str) -> FieldTable {
+    let mut settings = quorum();
+    let mut set = |name: &str, value| {
+        settings.insert(name.into(), value);
+    };
+    // Without a place to go, a message that is over the limit would be thrown away.
+    let limit = shared.settings.delivery_limit;
+    set("x-delivery-limit", AMQPValue::LongLongInt(limit.into()));
+    set("x-dead-letter-exchange", AMQPValue::LongString("".into()));
+    set(
+        "x-dead-letter-routing-key",
+        AMQPValue::LongString(error_queue.into()),
+    );
+    set(
+        "x-dead-letter-strategy",
+        AMQPValue::LongString("at-least-once".into()),
+    );
+    set("x-overflow", AMQPValue::LongString("reject-publish".into()));
+    if queue.single_active {
+        set("x-single-active-consumer", AMQPValue::Boolean(true));
+    }
+    settings
+}
+
+const DURABLE: QueueDeclareOptions = QueueDeclareOptions {
+    durable: true,
+    passive: false,
+    exclusive: false,
+    auto_delete: false,
+    nowait: false,
+};
+
+/// Creates a queue unless it exists. The inner error says that the server refused this, usually
+/// because the queue exists with other settings.
+async fn try_declare(
     link: &Link,
     name: &str,
     settings: FieldTable,
-    required: bool,
-) -> Result<(), BoxError> {
-    let options = QueueDeclareOptions {
-        durable: true,
-        ..Default::default()
-    };
+) -> Result<Result<(), BoxError>, BoxError> {
+    // An error closes the channel.
     let channel = link.own_channel().await?;
-    let Err(error) = channel.queue_declare(short(name)?, options, settings).await else {
-        return Ok(());
-    };
-    let error = Problem::from(error);
-    if !matches!(error, Problem::Channel(_)) {
-        return Err(error.into());
+    match channel
+        .queue_declare(short(name)?, DURABLE, settings)
+        .await
+        .map_err(Problem::from)
+    {
+        Ok(_) => Ok(Ok(())),
+        Err(Problem::Channel(error)) => Ok(Err(error)),
+        Err(problem) => Err(problem.into()),
     }
-    if required {
-        let error = BoxError::from(error);
-        return Err(format!(
-            "the queue {name} exists with other settings, but an endpoint that works in order \
-             needs a queue with its own settings, delete the queue or use another name: {error}"
-        )
-        .into());
-    }
-    let channel = link.own_channel().await?;
+}
+
+async fn check_exists(link: &Link, name: &str) -> Result<(), BoxError> {
     let options = QueueDeclareOptions {
         passive: true,
-        ..options
+        ..DURABLE
     };
+    let channel = link.own_channel().await?;
     channel
         .queue_declare(short(name)?, options, FieldTable::default())
         .await?;
-    let error = BoxError::from(error);
-    debug!(queue = name, %error, "the queue exists with other settings, it is used as it is");
     Ok(())
 }
 
@@ -147,16 +216,52 @@ async fn declare_queue(
 pub struct RabbitSubscription {
     shared: Arc<Shared>,
     queue: String,
-    // Closes its channel when it is dropped. The messages that were not finished go back to the
-    // queue then.
-    consumer: Consumer,
+    setup: Setup,
+    /// Only `None` after the end.
+    open: Option<(Channel, Consumer)>,
+}
+
+impl RabbitSubscription {
+    /// Closes the channel, and only then drops the consumer. A consumer that is dropped first is
+    /// cancelled. Then the server hands the queue to the next consumer, and gives it later
+    /// messages before the ones that are not finished here, which only go back to the queue when
+    /// the channel is closed.
+    fn end(&mut self) -> impl Future<Output = ()> + Send + 'static {
+        // Never dropped if the program does not wait for the end. The connection ends with the
+        // program, which also is a single step for the server.
+        let open = self
+            .open
+            .take()
+            .map(|(channel, consumer)| (channel, ManuallyDrop::new(consumer)));
+        async move {
+            if let Some((channel, consumer)) = open {
+                let close = channel.close(REPLY_SUCCESS, "".into());
+                if let Ok(Err(error)) = timeout(TIMEOUT, close).await {
+                    debug!(%error, "cannot close a channel, it may be closed already");
+                }
+                drop(ManuallyDrop::into_inner(consumer));
+            }
+        }
+    }
+}
+
+impl Drop for RabbitSubscription {
+    fn drop(&mut self) {
+        if self.open.is_some() {
+            let end = self.end();
+            if let Ok(runtime) = Handle::try_current() {
+                runtime.spawn(end);
+            }
+        }
+    }
 }
 
 impl Subscription for RabbitSubscription {
     type Delivery = RabbitDelivery;
 
     async fn next(&mut self) -> Option<RabbitDelivery> {
-        match self.consumer.next().await? {
+        let (_, consumer) = self.open.as_mut()?;
+        match consumer.next().await? {
             Ok(delivery) => {
                 let key = delivery
                     .properties
@@ -167,6 +272,7 @@ impl Subscription for RabbitSubscription {
                 Some(RabbitDelivery {
                     shared: self.shared.clone(),
                     queue: self.queue.clone(),
+                    setup: self.setup,
                     key,
                     delivery,
                 })
@@ -177,6 +283,10 @@ impl Subscription for RabbitSubscription {
             }
         }
     }
+
+    async fn close(mut self) {
+        self.end().await;
+    }
 }
 
 /// A message from RabbitMQ.
@@ -184,6 +294,7 @@ impl Subscription for RabbitSubscription {
 pub struct RabbitDelivery {
     shared: Arc<Shared>,
     queue: String,
+    setup: Setup,
     key: Option<String>,
     delivery: lapin::message::Delivery,
 }
@@ -235,7 +346,7 @@ impl Delivery for RabbitDelivery {
         let channel = link.own_channel().await?;
         let body = &self.delivery.data;
         if publish(&channel, "", &target, body, properties.clone()).await? == Arrived::Nowhere {
-            declare_queue(link, &target, quorum(), false).await?;
+            declare_aside(link, &target, self.setup).await?;
             if publish(&channel, "", &target, body, properties).await? == Arrived::Nowhere {
                 warn!(
                     queue = target,

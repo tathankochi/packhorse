@@ -298,6 +298,39 @@ async fn only_one_consumer_is_active() {
     }
 }
 
+/// The next consumer must not get later messages before those that the last one did not finish.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_consumer_goes_on_where_the_last_one_stopped() {
+    let rabbit = RabbitMq::new(&address()).unwrap();
+    let topic = unique("Topic");
+    let mut spec = spec(&unique("q"), &topic);
+    spec.single_active = true;
+    spec.prefetch = 3;
+    let mut current = rabbit.subscribe(&spec).await.unwrap();
+    for number in 0..40 {
+        rabbit
+            .send(&event(&topic, number.to_string()))
+            .await
+            .unwrap();
+    }
+    for round in 0..10 {
+        let mut standby = rabbit.subscribe(&spec).await.unwrap();
+        assert_eq!(next_body(&mut current).await, (round * 2).to_string());
+        assert_eq!(next_body(&mut current).await, (round * 2 + 1).to_string());
+        // Someone still works on this one.
+        let unfinished = next(&mut current).await;
+        drop(current);
+        let first = next(&mut standby).await;
+        assert_eq!(
+            String::from_utf8_lossy(first.body()),
+            String::from_utf8_lossy(unfinished.body())
+        );
+        // Start the next round with the same message.
+        drop(standby);
+        current = rabbit.subscribe(&spec).await.unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_that_makes_the_program_crash_ends_in_the_error_queue() {
     let rabbit = RabbitMq::new(&address()).unwrap().delivery_limit(3);

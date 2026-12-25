@@ -66,6 +66,11 @@ impl QueueSpec {
 }
 
 /// Receives the messages of one queue.
+///
+/// When it ends, all messages that were not finished go back to their old places in the queue in
+/// one step. The next subscription must not get later messages before them, or messages with the
+/// same key would be handled out of order. This holds for [`close`](Self::close) as well as for a
+/// subscription that is dropped, a lost connection and a program that is killed.
 pub trait Subscription: Send {
     /// A received message.
     type Delivery: Delivery;
@@ -73,11 +78,14 @@ pub trait Subscription: Send {
     /// The next message, or `None` when the connection is lost. Messages that were received but
     /// not finished come again then.
     fn next(&mut self) -> impl Future<Output = Option<Self::Delivery>> + Send;
+
+    /// Ends the subscription, and waits until the broker knows it.
+    fn close(self) -> impl Future<Output = ()> + Send;
 }
 
 /// A received message that the broker keeps until it is finished.
 ///
-/// When it is dropped before that, the broker delivers it again once the connection ends.
+/// When it is dropped before that, the broker delivers it again once the subscription ends.
 pub trait Delivery: Send + 'static {
     /// The bytes of the message.
     fn body(&self) -> &[u8];

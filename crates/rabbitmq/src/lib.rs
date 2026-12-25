@@ -42,7 +42,13 @@ struct Shared {
     /// and that must not keep back the messages that are finished.
     sending: Link,
     receiving: Link,
+    settings: Settings,
+}
+
+#[derive(Clone, Debug)]
+struct Settings {
     delivery_limit: u32,
+    masstransit_queues: bool,
 }
 
 /// The text is not an address such as `amqp://user:password@host:5672/vhost`.
@@ -66,7 +72,10 @@ impl RabbitMq {
             shared: Arc::new(Shared {
                 sending: Link::new(uri.clone(), "packhorse (sending)"),
                 receiving: Link::new(uri, "packhorse (receiving)"),
-                delivery_limit: 20,
+                settings: Settings {
+                    delivery_limit: 20,
+                    masstransit_queues: false,
+                },
             }),
         })
     }
@@ -75,14 +84,29 @@ impl RabbitMq {
     /// makes the program crash, before it moves the message to the queue `NAME_error`. The
     /// default is 20. Only has an effect when the queue is created.
     pub fn delivery_limit(self, deliveries: u32) -> Self {
-        let Shared {
-            sending, receiving, ..
-        } = &*self.shared;
+        self.change(|settings| settings.delivery_limit = deliveries)
+    }
+
+    /// Creates new queues the way MassTransit does it when nothing is configured: classic queues
+    /// without any settings. Then .NET services can send to `queue:NAME`, and one of them can
+    /// take over the queue.
+    ///
+    /// The price is that only one server has the messages, and that a message that makes the
+    /// program crash is delivered again and again, because classic queues have no
+    /// [limit](Self::delivery_limit). Queues that exist are always used as they are, and
+    /// endpoints that work in order always need a queue of the other kind.
+    pub fn masstransit_queues(self) -> Self {
+        self.change(|settings| settings.masstransit_queues = true)
+    }
+
+    fn change(self, change: impl FnOnce(&mut Settings)) -> Self {
+        let mut settings = self.shared.settings.clone();
+        change(&mut settings);
         Self {
             shared: Arc::new(Shared {
-                sending: sending.fresh(),
-                receiving: receiving.fresh(),
-                delivery_limit: deliveries,
+                sending: self.shared.sending.fresh(),
+                receiving: self.shared.receiving.fresh(),
+                settings,
             }),
         }
     }

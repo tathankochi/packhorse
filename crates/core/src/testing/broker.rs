@@ -271,6 +271,8 @@ impl Subscription for MemorySubscription {
             changed.await;
         }
     }
+
+    async fn close(self) {}
 }
 
 /// A message from a [`MemoryBroker`].

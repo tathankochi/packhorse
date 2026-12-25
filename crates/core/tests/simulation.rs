@@ -206,6 +206,12 @@ impl Subscription for Faulty<MemorySubscription> {
             faults: self.faults.clone(),
         })
     }
+
+    async fn close(self) {
+        // Takes some time, during which the messages in work may be finished.
+        let _ = self.faults.strike().await;
+        self.inner.close().await;
+    }
 }
 
 impl Delivery for Faulty<MemoryDelivery> {

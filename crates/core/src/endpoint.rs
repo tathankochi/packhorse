@@ -168,6 +168,7 @@ impl<S: Storage, B: Broker> Endpoint<S, B> {
             worker: worker.clone(),
             running: JoinSet::new(),
             rows: HashMap::new(),
+            subscription: 0,
         };
         let pause = Backoff::new(Duration::from_millis(100), Duration::from_secs(15));
         let mut troubles = 0;
@@ -215,10 +216,18 @@ enum Ending {
 /// The messages that an endpoint has taken from its queue.
 struct Work<S: Storage, D> {
     worker: Arc<Worker<S>>,
-    running: JoinSet<(Option<String>, Ending)>,
+    running: JoinSet<Done>,
     /// Messages that wait for an earlier one with the same key. A key is here for as long as one
     /// of its messages is being handled.
     rows: HashMap<String, VecDeque<D>>,
+    /// The number of the current subscription.
+    subscription: u64,
+}
+
+struct Done {
+    key: Option<String>,
+    subscription: u64,
+    ending: Ending,
 }
 
 impl<S: Storage, D: Delivery> Work<S, D> {
@@ -229,13 +238,26 @@ impl<S: Storage, D: Delivery> Work<S, D> {
         mut subscription: impl Subscription<Delivery = D>,
         stop: &CancellationToken,
     ) -> bool {
+        self.subscription += 1;
+        let received = self.receive_from(&mut subscription, stop).await;
+        // All messages that aren't finished come again on the next subscription, in order. The
+        // work on those that were started goes on, and the inbox recognises their copies.
+        self.rows.values_mut().for_each(VecDeque::clear);
+        subscription.close().await;
+        received
+    }
+
+    async fn receive_from(
+        &mut self,
+        subscription: &mut impl Subscription<Delivery = D>,
+        stop: &CancellationToken,
+    ) -> bool {
         let concurrency = self.worker.settings.concurrency.into();
         let mut received = false;
         loop {
             tokio::select! {
                 biased;
                 () = stop.cancelled() => {
-                    // Messages that weren't started go back to the queue.
                     self.rows.values_mut().for_each(VecDeque::clear);
                     while let Some(done) = self.running.join_next().await {
                         self.done(done);
@@ -244,17 +266,12 @@ impl<S: Storage, D: Delivery> Work<S, D> {
                 }
                 Some(done) = self.running.join_next() => {
                     if self.done(done) == Ending::Unfinished {
-                        // The messages behind it must not overtake it. With a new connection
-                        // all of them come again, in order.
-                        self.rows.values_mut().for_each(VecDeque::clear);
+                        // The messages behind it must not overtake it.
                         return received;
                     }
                 }
                 delivery = subscription.next(), if self.running.len() < concurrency => {
                     let Some(delivery) = delivery else {
-                        // The messages come again on the next connection. Those in work are
-                        // finished, and the inbox recognises their copies.
-                        self.rows.values_mut().for_each(VecDeque::clear);
                         warn!(endpoint = self.worker.settings.name, "lost the connection to the broker");
                         return received;
                     };
@@ -278,15 +295,29 @@ impl<S: Storage, D: Delivery> Work<S, D> {
     }
 
     fn run(&mut self, key: Option<String>, delivery: D) {
-        let worker = self.worker.clone();
-        self.running
-            .spawn(async move { (key, worker.work_on(delivery).await) });
+        let (worker, subscription) = (self.worker.clone(), self.subscription);
+        self.running.spawn(async move {
+            Done {
+                key,
+                subscription,
+                ending: worker.work_on(delivery).await,
+            }
+        });
     }
 
-    fn done(&mut self, result: Result<(Option<String>, Ending), JoinError>) -> Ending {
+    /// Goes on with the next message that has the same key. Returns whether the current
+    /// subscription has to end because of a message that was not finished.
+    fn done(&mut self, result: Result<Done, JoinError>) -> Ending {
         // Panics of handlers are caught before this, so an error here is a bug in this library.
-        let (key, ending) = result.expect("the work on a message does not panic");
-        if let Some(key) = key
+        let done = result.expect("the work on a message does not panic");
+        // A message of an earlier subscription has come again on this one, where it is first in
+        // its row.
+        let ending = if done.subscription == self.subscription {
+            done.ending
+        } else {
+            Ending::Finished
+        };
+        if let Some(key) = done.key
             && let Some(row) = self.rows.get_mut(&key)
         {
             match row.pop_front() {
