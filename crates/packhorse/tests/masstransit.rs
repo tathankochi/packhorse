@@ -341,7 +341,8 @@ async fn take_over(quorum: bool) {
     journal(&storage, before + 10).await;
     endpoint.stop().await;
 
-    // A message fails here, and this library makes the error queue.
+    // This library makes the error queue, and a message fails here.
+    make_queue(&rabbit, &format!("{prefix}-failing")).await;
     let failing = Endpoint::new(format!("{prefix}-failing"), storage.clone(), rabbit.clone())
         .on::<ShipOrder, _>(Failing)
         .spawn();
@@ -360,6 +361,12 @@ async fn take_over(quorum: bool) {
     sender.tell(&to_queue("failing")).await;
     dotnet.wait_for("FAILING").await;
     next(&mut errors).await;
+}
+
+/// Makes the queues of an endpoint, or finds them, without waiting for the endpoint to start.
+async fn make_queue(rabbit: &RabbitMq, name: &str) {
+    let subscription = rabbit.subscribe(&QueueSpec::new(name)).await.unwrap();
+    subscription.close().await;
 }
 
 async fn next(errors: &mut <RabbitMq as Broker>::Subscription) {
@@ -390,13 +397,7 @@ async fn masstransit_can_send_to_a_queue_made_for_it() {
     let prefix = format!("interop-{}", Uuid::now_v7().simple());
     let rabbit = RabbitMq::new(&address).unwrap().masstransit_queues();
     let storage = MemoryStorage::new();
-    // Makes the queue.
-    drop(
-        rabbit
-            .subscribe(&QueueSpec::new(format!("{prefix}-rust")))
-            .await
-            .unwrap(),
-    );
+    make_queue(&rabbit, &format!("{prefix}-rust")).await;
     let endpoint = Endpoint::new(format!("{prefix}-rust"), storage.clone(), rabbit)
         .on::<ShipOrder, _>(Recorder)
         .spawn();
