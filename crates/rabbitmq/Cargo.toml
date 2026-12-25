@@ -1,0 +1,29 @@
+[package]
+name = "packhorse-rabbitmq"
+description = "RabbitMQ transport for packhorse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["tls"]
+## Connections with `amqps://`.
+tls = ["lapin/rustls-platform-verifier", "lapin/rustls--ring"]
+
+[dependencies]
+futures-util.workspace = true
+jiff.workspace = true
+lapin.workspace = true
+packhorse-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+packhorse-core = { workspace = true, features = ["testing"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util"] }
+uuid.workspace = true
+
+[lints]
+workspace = true
