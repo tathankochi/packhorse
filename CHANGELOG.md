@@ -1,9 +1,26 @@
 # Changelog
 
-All crates in this repository have the same version. Before 1.0, a new minor version may change the
-API and the tables. The way to update is described here then.
+The format is that of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the versions
+follow [Semantic Versioning](https://semver.org/). All crates in this repository have the same
+version. Until 1.0, a new minor version may change the API and the tables.
 
-## Unreleased
+## [Unreleased]
 
-The first version: outbox and inbox in PostgreSQL, messages over RabbitMQ in the format of
-MassTransit 8, retries, error queues, order by key.
+The first version.
+
+### Added
+
+- Outbox in PostgreSQL: messages are stored in the transaction of the application, from Rust or with
+  the SQL function `packhorse.send`.
+- Relay from the outbox to the broker. Several can share the work. Messages with the same key keep
+  their order, an outage of the broker does not count as a failure, and messages that are refused
+  too often go to the table `packhorse.dead`.
+- Endpoints with an inbox: the work of a handler, the note that the message was handled and the
+  messages it publishes are committed together. With retries, timeouts, queues for messages that
+  failed, and on request strict order for each key.
+- RabbitMQ with quorum queues, confirmed messages and a limit for deliveries.
+- The message format, exchanges and queues of MassTransit 8. Its queues can be taken over and given
+  back.
+- Storage and broker in memory for the tests of handlers, and checks for other storages.
+
+[Unreleased]: https://github.com/tathankochi/packhorse/commits/main

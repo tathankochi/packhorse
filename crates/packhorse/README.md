@@ -1,5 +1,9 @@
 # packhorse
 
+[![CI](https://github.com/tathankochi/packhorse/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tathankochi/packhorse/actions/workflows/ci.yml)
+[![Licence: MIT or Apache-2.0](https://img.shields.io/badge/licence-MIT%20or%20Apache--2.0-blue)](#licence)
+[![Rust 1.94 or later](https://img.shields.io/badge/rust-1.94%2B-orange)](#versions)
+
 Reliable messages between services, for Rust.
 
 A service changes its database and tells other services about it. These are two systems, and a
@@ -96,6 +100,21 @@ packhorse = { git = "https://github.com/tathankochi/packhorse" }
 - [What is guaranteed and what is not](https://github.com/tathankochi/packhorse/blob/main/docs/guarantees.md). Read this before you use it.
 - [Running it](https://github.com/tathankochi/packhorse/blob/main/docs/operation.md): settings, what to watch, messages that failed, limits.
 - [Working with MassTransit](https://github.com/tathankochi/packhorse/blob/main/docs/masstransit.md): names, queues, moving a service to Rust.
+
+## Versions
+
+| | Works with | Tested for each change |
+| --- | --- | --- |
+| Rust | 1.94 or later | 1.94 and the latest one |
+| PostgreSQL | 15 or later | 15, 16, 17, 18 |
+| RabbitMQ | 4.0 or later | 4.0, 4.1, 4.2 and the latest one |
+| MassTransit | 8 | 8.5 |
+
+The crates `packhorse`, `packhorse-core`, `packhorse-postgres` and `packhorse-rabbitmq` belong
+together and always have the same version. Until 1.0, a new minor version, such as 0.2 after 0.1, may
+change the API, the tables, or the oldest version of Rust. A patch, such as 0.1.1, does not. The
+[changelog](https://github.com/tathankochi/packhorse/blob/main/CHANGELOG.md) says what changed and
+how to update.
 
 ## How it is tested
 
